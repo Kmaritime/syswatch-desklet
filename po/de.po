@@ -73,3 +73,6 @@ msgstr "kein Swap"
 
 msgid "no interfaces detected"
 msgstr "keine Netzwerkadapter gefunden"
+
+msgid "REMOTE HOSTS"
+msgstr "ANDERE RECHNER"

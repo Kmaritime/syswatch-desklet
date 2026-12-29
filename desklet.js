@@ -40,6 +40,34 @@ function spawnAsync(argv, callback) {
     } catch(e) { callback(e, ''); }
 }
 
+// ─── Remote sampling ──────────────────────────────────────────────────────────
+
+const REMOTE_RETRY_SECONDS = 15;
+
+// Runs on the remote machine over one long-lived SSH connection and prints
+// "<temp in m°C or -> cpu <jiffies…>" per interval. POSIX sh only, nothing to
+// install there. The builtin echo ends the loop once the connection is gone.
+// Must not contain single quotes.
+function remoteCommand(interval) {
+    let script = [
+        'z=',
+        'for d in /sys/class/thermal/thermal_zone*; do',
+        '  read -r t 2>/dev/null < $d/type || continue',
+        '  case $t in cpu*|soc*|x86_pkg_temp) z=$d/temp; break;; esac',
+        'done',
+        'n=1',
+        'while :; do',
+        '  read -r c < /proc/stat || exit 1',
+        '  t=-',
+        '  [ -n "$z" ] && read -r t 2>/dev/null < $z',
+        '  echo "${t:--} $c" || exit 0',
+        '  sleep $n',
+        '  n=' + interval,
+        'done'
+    ].join('\n');
+    return "exec sh -c '" + script + "'";
+}
+
 // ─── Desklet ──────────────────────────────────────────────────────────────────
 
 function SysWatchDesklet(metadata, desklet_id) {
@@ -63,6 +91,7 @@ SysWatchDesklet.prototype = {
         this._throughputRows       = {};
         this._netThroughputPrev    = null;
         this._netThroughputPrevTime = null;
+        this._remoteConns          = [];
 
         this.settings = new Settings.DeskletSettings(this, UUID, desklet_id);
         this._bindSettings();
@@ -98,6 +127,9 @@ SysWatchDesklet.prototype = {
         this.settings.bindProperty(IN, 'show-swap',        'showSwap',       () => this._toggleSwap(),         null);
         this.settings.bindProperty(IN, 'disk-mounts',      'diskMounts',     () => this._rebuildDiskBars(),    null);
         this.settings.bindProperty(IN, 'refresh-disk',     'refreshDisk',    restart, null);
+        this.settings.bindProperty(IN, 'show-remote',      'showRemote',     () => this._rebuildRemoteRows(),  null);
+        this.settings.bindProperty(IN, 'remote-hosts',     'remoteHosts',    () => this._rebuildRemoteRows(),  null);
+        this.settings.bindProperty(IN, 'refresh-remote',   'refreshRemote',  () => this._rebuildRemoteRows(),  null);
         this.settings.bindProperty(IN, 'bar-width',        'barWidth',       null, null);
     },
 
@@ -111,6 +143,7 @@ SysWatchDesklet.prototype = {
         this._main.add_actor(new St.Widget({ style_class: 'syswatch-hsep' }));
 
         this._buildSystemSection();
+        this._buildRemoteSection();
         this._buildDiskSection();
         this._buildGovernorSection();
         this._buildGpuSection();
@@ -184,6 +217,109 @@ SysWatchDesklet.prototype = {
     _togglePerCore: function() {
         if (!this._coreSub) return;
         this.showPerCore ? this._coreSub.show() : this._coreSub.hide();
+    },
+
+    // ── Remote hosts (CPU via SSH) ────────────────────────────────────────────
+
+    _buildRemoteSection: function() {
+        this._remoteSection = new St.BoxLayout({ vertical: true, style_class: 'syswatch-section' });
+        this._remoteSection.add_actor(this._sectionTitle(_('REMOTE HOSTS')));
+        this._remoteList = new St.BoxLayout({ vertical: true });
+        this._remoteSection.add_actor(this._remoteList);
+        this._main.add_actor(this._remoteSection);
+        this._rebuildRemoteRows();
+    },
+
+    _rebuildRemoteRows: function() {
+        if (!this._remoteList) return;
+        this._stopRemote();
+        this._remoteList.get_children().forEach(c => c.destroy());
+
+        let hosts = (this.remoteHosts || []).filter(h => h.host && h.host.trim());
+        let show  = this.showRemote !== false && hosts.length > 0;
+        this._toggleSection(this._remoteSection, show);
+        if (!show) return;
+
+        hosts.forEach(h => {
+            let host = h.host.trim();
+            let row  = this._makeBarRow((h.name || host).slice(0, 12));
+            row.temp = new St.Label({ text: '', style_class: 'syswatch-temp' });
+            row.box.add_actor(row.temp);
+            this._remoteList.add_actor(row.box);
+
+            let conn = { host, row, prev: null, proc: null, retryId: 0, stopped: false };
+            this._remoteConns.push(conn);
+            this._connectRemote(conn);
+        });
+    },
+
+    _connectRemote: function(conn) {
+        conn.prev = null;
+        try {
+            // BatchMode: never prompt for a password, key login is required
+            conn.proc = Gio.Subprocess.new(
+                ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
+                 '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2',
+                 '--', conn.host, remoteCommand(Math.max(1, this.refreshRemote || 3))],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
+            );
+            // Reap the child; EOF on stdout is what triggers the reconnect
+            conn.proc.wait_async(null, (p, res) => { try { p.wait_finish(res); } catch(e) {} });
+            this._readRemote(conn, new Gio.DataInputStream({ base_stream: conn.proc.get_stdout_pipe() }));
+        } catch(e) {
+            global.logError('[SysWatch] ssh ' + conn.host + ': ' + e);
+            this._remoteLost(conn);
+        }
+    },
+
+    _readRemote: function(conn, stream) {
+        stream.read_line_async(GLib.PRIORITY_DEFAULT, null, (st, res) => {
+            let line = null;
+            try { [line] = st.read_line_finish_utf8(res); } catch(e) {}
+            if (conn.stopped) return;
+            if (line === null) { this._remoteLost(conn); return; }
+            try { this._remoteSample(conn, line); }
+            catch(e) { global.logError('[SysWatch] remote ' + conn.host + ': ' + e); }
+            this._readRemote(conn, stream);
+        });
+    },
+
+    _remoteSample: function(conn, line) {
+        let m = line.match(/^(\S+) cpu\s+(\d.*)$/);
+        if (!m) return;  // e.g. output of a remote shell profile
+        // user nice system idle iowait irq softirq steal — guest is part of user
+        let parts = m[2].trim().split(/\s+/).slice(0, 8).map(Number);
+        let total = parts.reduce((a, b) => a + b, 0);
+        let idle  = parts[3] + (parts[4] || 0);
+        if (conn.prev) {
+            let dt = total - conn.prev.total, di = idle - conn.prev.idle;
+            this._setBar(conn.row.fill, conn.row.pct, dt > 0 ? Math.max(0, (1 - di/dt)*100) : 0);
+        }
+        conn.prev = { total, idle };
+
+        let temp = /^-?\d+$/.test(m[1]) ? Math.round(+m[1] / 1000) : null;
+        conn.row.temp.set_text(temp !== null && this.showCpuTemp ? `  🌡 ${this._formatTemp(temp)}` : '');
+    },
+
+    _remoteLost: function(conn) {
+        if (conn.proc) conn.proc.force_exit();
+        conn.proc = null;
+        this._setBar(conn.row.fill, conn.row.pct, 0, 'OFFLINE');
+        conn.row.temp.set_text('');
+        conn.retryId = Mainloop.timeout_add_seconds(REMOTE_RETRY_SECONDS, () => {
+            conn.retryId = 0;
+            this._connectRemote(conn);
+            return false;
+        });
+    },
+
+    _stopRemote: function() {
+        this._remoteConns.forEach(conn => {
+            conn.stopped = true;
+            if (conn.retryId) Mainloop.source_remove(conn.retryId);
+            if (conn.proc) conn.proc.force_exit();
+        });
+        this._remoteConns = [];
     },
 
     // ── Disk ──────────────────────────────────────────────────────────────────
@@ -937,7 +1073,7 @@ SysWatchDesklet.prototype = {
 
     _clearTimers:   function() { this._timers.forEach(t=>Mainloop.source_remove(t)); this._timers=[]; },
     _restartTimers: function() { this._clearTimers(); this._startTimers(); },
-    on_desklet_removed: function() { this._destroyed = true; this._clearTimers(); }
+    on_desklet_removed: function() { this._destroyed = true; this._clearTimers(); this._stopRemote(); }
 };
 
 function main(metadata, desklet_id) {

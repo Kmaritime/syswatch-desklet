@@ -1,0 +1,18 @@
+#!/bin/sh
+# Samples for the SysWatch desklet (see docs/remote-cpu.md). Enforced through
+# command= in authorized_keys; only the interval (1-2 digits) is read from the request.
+iv=$(printf '%s\n' "$SSH_ORIGINAL_COMMAND" | sed -n 's/^ *n=\([1-9][0-9]\{0,1\}\)$/\1/p' | tail -n 1)
+z=
+for d in /sys/class/thermal/thermal_zone*; do
+  read -r t 2>/dev/null < "$d/type" || continue
+  case $t in cpu*|soc*|x86_pkg_temp) z=$d/temp; break;; esac
+done
+n=1
+while :; do
+  read -r c < /proc/stat || exit 1
+  t=-
+  [ -n "$z" ] && read -r t 2>/dev/null < "$z"
+  echo "${t:--} $c" || exit 0
+  sleep "$n"
+  n=${iv:-3}
+done

@@ -74,3 +74,6 @@ msgstr ""
 
 msgid "no interfaces detected"
 msgstr ""
+
+msgid "REMOTE HOSTS"
+msgstr ""

@@ -13,6 +13,7 @@ Displays CPU, RAM, GPU, CPU governor, Docker containers and network host availab
 |---|---|
 | **CPU / RAM** | Usage bars with colour thresholds (green → amber → red), optional per-core mini-bars |
 | **CPU Temperature** | Reads `coretemp` Package sensor; falls back to `k10temp` / `zenpower` / `acpitz`. Bogus values (< −50 °C) are discarded. |
+| **Remote hosts** | CPU load and temperature of other Linux machines (e.g. a Raspberry Pi) over SSH; nothing to install on the remote side |
 | **CPU Governor** | Current scaling governor per core group + frequency range |
 | **GPU** | Auto-detects NVIDIA (nvidia-smi), AMD (amdgpu/radeon sysfs), Intel iGPU (i915/Xe freq ratio), Qualcomm Adreno (kgsl), ARM Mali, VideoCore (RPi). Section is hidden if no GPU is found. |
 | **GPU Temperature** | Dedicated sensor per vendor; Intel iGPU falls back to CPU Package temp (shared die). |
@@ -44,6 +45,7 @@ Then right-click the desktop → *Add Desklets* → search for **SysWatch** → 
 | Package | Purpose |
 |---|---|
 | `gettext` | Compile `.po` → `.mo` translation files |
+| `ssh` (optional) | CPU load of remote hosts |
 | `docker` (optional) | Docker section |
 | `nvidia-smi` (optional) | NVIDIA GPU support |
 | `vcgencmd` (optional) | Raspberry Pi VideoCore GPU |
@@ -55,6 +57,7 @@ Then right-click the desktop → *Add Desklets* → search for **SysWatch** → 
 Right-click the desklet → *Configure*:
 
 - **Allgemein / General** — refresh intervals, enable/disable sections (CPU temp, per-core view, GPU, Docker), temperature unit (°C / °F)
+- **Rechner / Remote hosts** — add/remove Linux machines (name + SSH target such as `user@raspberrypi` or a `Host` alias from `~/.ssh/config`). Requires key-based login without a prompt: check with `ssh -o BatchMode=yes <target> true`. One SSH connection per machine stays open; lost connections are retried every 15 s. Details and a restricted-key setup: [docs/remote-cpu.md](docs/remote-cpu.md).
 - **Netzwerk / Network** — add/remove monitored hosts (name + IP or hostname)
 - **Darstellung / Display** — progress bar width
 

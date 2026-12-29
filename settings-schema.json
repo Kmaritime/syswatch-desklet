@@ -1,12 +1,17 @@
 {
   "layout": {
     "type": "layout",
-    "pages": ["general", "disk", "network", "display"],
+    "pages": ["general", "remote", "disk", "network", "display"],
 
     "general": {
       "type": "page",
       "title": "Allgemein",
       "sections": ["timings", "modules", "docker-cfg"]
+    },
+    "remote": {
+      "type": "page",
+      "title": "Rechner",
+      "sections": ["remote-cfg"]
     },
     "disk": {
       "type": "page",
@@ -38,6 +43,11 @@
       "type": "section",
       "title": "Docker",
       "keys": ["docker-max-containers"]
+    },
+    "remote-cfg": {
+      "type": "section",
+      "title": "CPU-Auslastung anderer Rechner (SSH)",
+      "keys": ["show-remote", "refresh-remote", "remote-hosts"]
     },
     "disk-cfg": {
       "type": "section",
@@ -172,6 +182,28 @@
     "min": 1, "max": 100, "step": 1,
     "units": "",
     "description": "Maximale Anzahl Container"
+  },
+
+  "show-remote": {
+    "type": "checkbox",
+    "default": true,
+    "description": "Andere Rechner anzeigen"
+  },
+  "refresh-remote": {
+    "type": "spinbutton",
+    "default": 3,
+    "min": 1, "max": 60, "step": 1,
+    "units": "Sekunden",
+    "description": "Aktualisierung"
+  },
+  "remote-hosts": {
+    "type": "list",
+    "description": "Linux-Rechner (Name + SSH-Ziel, Anmeldung per Schlüssel nötig)",
+    "columns": [
+      {"id": "name", "title": "Name",     "default": "Raspi",            "type": "string"},
+      {"id": "host", "title": "SSH-Ziel", "default": "user@raspberrypi", "type": "string"}
+    ],
+    "default": []
   },
 
   "disk-mounts": {
